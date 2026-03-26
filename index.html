@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pin Your City</title>
+
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      background: #f6f6f6;
+    }
+
+    .header {
+      padding: 16px 20px;
+      background: white;
+      border-bottom: 1px solid #ddd;
+    }
+
+    .header h1 {
+      margin: 0;
+      font-size: 24px;
+    }
+
+    .header p {
+      margin: 8px 0 0;
+      color: #666;
+      font-size: 14px;
+    }
+
+    .form-wrap {
+      background: white;
+      padding: 16px 20px;
+      border-bottom: 1px solid #ddd;
+    }
+
+    .form-row {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .form-row input {
+      flex: 1;
+      min-width: 220px;
+      padding: 10px 12px;
+      font-size: 14px;
+      border: 1px solid #ccc;
+      border-radius: 8px;
+      box-sizing: border-box;
+    }
+
+    .form-row button {
+      padding: 10px 16px;
+      font-size: 14px;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      background: black;
+      color: white;
+    }
+
+    .form-note {
+      font-size: 12px;
+      color: #777;
+    }
+
+    #status {
+      padding: 10px 20px;
+      background: #fff8e1;
+      color: #7a5d00;
+      font-size: 14px;
+      border-bottom: 1px solid #eee;
+    }
+
+    #map {
+      width: 100%;
+      height: calc(100vh - 240px);
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>Pin Your City on the Map</h1>
+    <p>See where our community is shining from around the world ✨</p>
+  </div>
+
+  <div class="form-wrap">
+    <form id="cityForm">
+      <div class="form-row">
+        <input id="forum_username" type="text" placeholder="Forum username" required />
+        <input id="country" type="text" placeholder="Country" required />
+        <input id="city" type="text" placeholder="City" required />
+        <button type="submit">Add My City</button>
+      </div>
+      <div class="form-note">
+        Please share only your city-level location, not your full address.
+      </div>
+    </form>
+  </div>
+
+  <div id="status">Loading map data...</div>
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <script>
+    const SUPABASE_URL = 'https://tydboemjkmvdprlkxrwj.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_lBUtnhBSOolEtD-iQZR8jw_h4P2D-M9';
+
+    const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const map = L.map('map').setView([20, 0], 2);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 18,
+    }).addTo(map);
+
+    const statusEl = document.getElementById('status');
+    const cityForm = document.getElementById('cityForm');
+    const forumUsernameInput = document.getElementById('forum_username');
+    const countryInput = document.getElementById('country');
+    const cityInput = document.getElementById('city');
+
+    let markers = [];
+
+    function clearMarkers() {
+      markers.forEach(marker => map.removeLayer(marker));
+      markers = [];
+    }
+
+    async function loadPins() {
+      statusEl.textContent = 'Loading map data...';
+
+      const { data, error } = await supabaseClient
+        .from('city_pins')
+        .select('*');
+
+      if (error) {
+        console.error('Error loading pins:', error);
+        statusEl.textContent = 'Failed to load map data.';
+        return;
+      }
+
+      clearMarkers();
+
+      data.forEach((item) => {
+        const marker = L.marker([item.lat, item.lng])
+          .addTo(map)
+          .bindPopup(`
+            <strong>${item.display_name || item.forum_username}</strong><br>
+            ${item.city}, ${item.country}
+          `);
+
+        markers.push(marker);
+      });
+
+      statusEl.textContent = `Loaded ${data.length} city pin(s).`;
+    }
+
+    async function geocodeCity(city, country) {
+      const query = encodeURIComponent(`${city}, ${country}`);
+      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${query}`;
+
+      const response = await fetch(url, {
+        headers: {
+          'Accept': 'application/json'
+        }
+      });
+
+      if (!response.ok) {
+        throw new Error('Failed to geocode city.');
+      }
+
+      const results = await response.json();
+
+      if (!results || results.length === 0) {
+        throw new Error('City not found. Please try a clearer city and country name.');
+      }
+
+      return {
+        lat: parseFloat(results[0].lat),
+        lng: parseFloat(results[0].lon)
+      };
+    }
+
+    async function saveCityPin(forumUsername, country, city, lat, lng) {
+      const { error } = await supabaseClient
+        .from('city_pins')
+        .upsert(
+          {
+            forum_username: forumUsername,
+            country: country,
+            city: city,
+            lat: lat,
+            lng: lng,
+            display_name: forumUsername,
+            updated_at: new Date().toISOString()
+          },
+          {
+            onConflict: 'forum_username'
+          }
+        );
+
+      if (error) {
+        throw error;
+      }
+    }
+
+    cityForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+
+      const forumUsername = forumUsernameInput.value.trim();
+      const country = countryInput.value.trim();
+      const city = cityInput.value.trim();
+
+      if (!forumUsername || !country || !city) {
+        statusEl.textContent = 'Please fill in all fields.';
+        return;
+      }
+
+      try {
+        statusEl.textContent = 'Finding your city on the map...';
+
+        const { lat, lng } = await geocodeCity(city, country);
+
+        statusEl.textContent = 'Saving your city pin...';
+
+        await saveCityPin(forumUsername, country, city, lat, lng);
+
+        statusEl.textContent = 'Success! Your city has been added.';
+
+        await loadPins();
+
+        cityForm.reset();
+      } catch (error) {
+        console.error(error);
+        statusEl.textContent = error.message || 'Something went wrong.';
+      }
+    });
+
+    loadPins();
+  </script>
+</body>
+</html>
